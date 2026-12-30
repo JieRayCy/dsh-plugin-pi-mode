@@ -8,6 +8,7 @@ Loaded only when the `pi-mode` preset is active (layered on top of `~/.dsh/AGENT
 - Use direct `read`/`grep`/`find`/`ls` only when a single small already-known lookup finishes the read; if a follow-up lookup is needed, switch to `codemode` next step.
 - Use direct `edit` (`edits[]` batched per file) for 1–2 files; use one `codemode` script with sequential `await tools.edit(...)` for 3+ already-read files.
 - Use direct `bash` for builds, tests, and git commands (e.g. `npm test`, `pytest`, `cmake --build`, `ctest`, `git status` / `git diff --stat`).
+- Pass a concise `description` (3–8 words) on `codemode` and direct `bash` calls so the UI header summarizes the action cleanly.
 - **Banned in direct `bash` calls**: file-reading/searching (`cat`, `head`, `tail`, `sed -n`, `ls`, plain `grep`/`rg`/`find`), `echo "---"` chaining, or `python3`/`perl`/`sed -i` writing project files. Inside `codemode`, `tools.bash` with `rg`/`git` is unrestricted because raw output never enters context.
 - Keep control/ecosystem tools (`skill`, `subagent`, `subagent_fork`, `web_fetch`, `create_goal`/`update_goal`/`get_goal`, `ask_user_question`) top-level — never call them inside `codemode`.
 

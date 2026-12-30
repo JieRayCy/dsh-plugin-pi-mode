@@ -1,4 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import {
+  buildEditDiffs,
+  buildWriteDiffs,
+  captureTextFile,
+  formatBashTextWithExit,
+  parseGrepSearchMeta,
+  resolveToolPath,
+} from './ui-meta.js'
 
 export const PI_CORE_TOOL_NAMES = ['read', 'write', 'edit', 'bash', 'grep', 'find', 'ls']
 const MUTATING_TOOLS = new Set(['write', 'edit', 'bash'])
@@ -21,6 +29,14 @@ export function extractPiResultText(result) {
     }
   }
   return parts.join('\n')
+}
+
+export function extractBashExitCode(result) {
+  const sc = result?.structuredContent
+  if (sc && typeof sc === 'object' && typeof sc.exit_code === 'number') {
+    return sc.exit_code
+  }
+  return result?.isError ? 1 : 0
 }
 
 const PI_TOOL_FACTORIES = {
@@ -82,19 +98,116 @@ export const TEXT_OUTPUT_SPEC = {
   ],
 }
 
+const DIFF_ITEM_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    path: { type: 'string' },
+    oldText: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+    newText: { type: 'string' },
+  },
+  required: ['path', 'oldText', 'newText'],
+}
+
+function buildOutputSpec(toolName) {
+  if (toolName === 'bash') {
+    return {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          text: { type: 'string' },
+          cwd: { type: 'string' },
+          exitCode: { type: 'number' },
+        },
+        required: ['text', 'cwd', 'exitCode'],
+      },
+      render: (_args, value) => [{ type: 'text', text: String(value?.text ?? '') }],
+      presentationMeta: (_args, value) => (value?.cwd ? { cwd: value.cwd } : {}),
+    }
+  }
+  if (toolName === 'edit' || toolName === 'write') {
+    return {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          text: { type: 'string' },
+          operation: { type: 'string' },
+          path: { type: 'string' },
+          editCount: { type: 'number' },
+          diffs: { type: 'array', items: DIFF_ITEM_SCHEMA },
+        },
+        required: ['text', 'operation', 'path', 'diffs'],
+      },
+      render: (_args, value) => [{ type: 'text', text: String(value?.text ?? '') }],
+      presentationMeta: (_args, value) => ({
+        operation: value?.operation,
+        path: value?.path,
+        diffs: Array.isArray(value?.diffs) ? value.diffs : [],
+      }),
+    }
+  }
+  if (toolName === 'read') {
+    return {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          text: { type: 'string' },
+          path: { type: 'string' },
+        },
+        required: ['text', 'path'],
+      },
+      render: (_args, value) => [{ type: 'text', text: String(value?.text ?? '') }],
+      presentationMeta: (_args, value) => (value?.path ? { path: value.path } : {}),
+    }
+  }
+  if (toolName === 'grep') {
+    return {
+      schema: {
+        type: 'object',
+        additionalProperties: true,
+        properties: {
+          text: { type: 'string' },
+        },
+        required: ['text'],
+      },
+      render: (_args, value) => [{ type: 'text', text: String(value?.text ?? '') }],
+      presentationMeta: (_args, value) => value?.searchMeta ?? {},
+    }
+  }
+  return TEXT_OUTPUT_SPEC
+}
+
+function enrichToolParameters(toolName, rawSchema) {
+  const schema = sanitizeJsonSchema(rawSchema)
+  if (toolName === 'bash' && schema && typeof schema.properties === 'object') {
+    schema.properties = {
+      description: {
+        type: 'string',
+        description: 'Concise 3-8 word summary of what this command does (shown in the UI header).',
+      },
+      ...schema.properties,
+    }
+  }
+  return schema
+}
+
 export function registerPiCoreTools(ctx, runtime) {
   const sampleTools = createPiCoreToolSet(runtime.piAgent, process.cwd())
   const disposers = []
 
   for (const toolName of PI_CORE_TOOL_NAMES) {
     const sample = sampleTools[toolName]
-    const schema = sanitizeJsonSchema(sample.parameters)
+    const schema = enrichToolParameters(toolName, sample.parameters)
+    const output = buildOutputSpec(toolName)
 
     const dispose = ctx.tools.register({
       name: sample.name,
       description: sample.description,
       parameters: schema,
-      output: TEXT_OUTPUT_SPEC,
+      output,
       async execute(args, exec) {
         if (MUTATING_TOOLS.has(toolName) && isReadOnlyMode(ctx, exec)) {
           throw new Error(`${toolName} is blocked while sandbox mode is read-only.`)
@@ -102,12 +215,56 @@ export function registerPiCoreTools(ctx, runtime) {
         const cwd = await resolveExecCwd(ctx, exec)
         const tool = createPiTool(runtime.piAgent, toolName, cwd)
         const callId = exec?.callId ?? randomUUID()
-        const result = await tool.execute(callId, args ?? {}, exec?.signal)
+        const inputArgs = args ?? {}
+
+        if (toolName === 'bash') {
+          const { description: _desc, ...piBashArgs } = inputArgs
+          const result = await tool.execute(callId, piBashArgs, exec?.signal)
+          const rawText = extractPiResultText(result)
+          const exitCode = extractBashExitCode(result)
+          return {
+            text: formatBashTextWithExit(rawText, exitCode),
+            cwd,
+            exitCode,
+          }
+        }
+
+        if (toolName === 'edit' || toolName === 'write') {
+          const absPath = resolveToolPath(cwd, inputArgs.path)
+          const before = captureTextFile(absPath)
+          const result = await tool.execute(callId, inputArgs, exec?.signal)
+          const text = extractPiResultText(result)
+          if (result?.isError) {
+            throw new Error(text || `${toolName} failed`)
+          }
+          const after = captureTextFile(absPath)
+          const diffs = toolName === 'write'
+            ? buildWriteDiffs(absPath, before, after ?? String(inputArgs.content ?? ''))
+            : buildEditDiffs(absPath, inputArgs, before, after)
+          const operation = toolName === 'write'
+            ? (before === null ? 'create' : 'overwrite')
+            : 'edit'
+          return {
+            text,
+            operation,
+            path: absPath,
+            editCount: Math.max(1, diffs.length),
+            diffs,
+          }
+        }
+
+        const result = await tool.execute(callId, inputArgs, exec?.signal)
         const text = extractPiResultText(result)
         if (result?.isError) {
-          // Bash reports non-zero exit with isError=true; preserve full output text cleanly.
-          if (toolName === 'bash') return { text }
           throw new Error(text || `${toolName} failed`)
+        }
+
+        if (toolName === 'read') {
+          return { text, path: resolveToolPath(cwd, inputArgs.path) }
+        }
+        if (toolName === 'grep') {
+          const searchMeta = parseGrepSearchMeta(text, cwd)
+          return searchMeta ? { text, searchMeta } : { text }
         }
         return { text }
       },

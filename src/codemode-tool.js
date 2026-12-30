@@ -4,13 +4,25 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   PI_CORE_TOOL_NAMES,
-  TEXT_OUTPUT_SPEC,
   createPiCoreToolSet,
+  extractBashExitCode,
   extractPiResultText,
   isReadOnlyMode,
   resolveExecCwd,
   sanitizeJsonSchema,
 } from './pi-tools.js'
+import {
+  buildEditDiffs,
+  buildSubCallUiPayload,
+  buildWriteDiffs,
+  captureTextFile,
+  formatBashTextWithExit,
+  formatSubCallActivity,
+  parseGrepSearchMeta,
+  resolveToolPath,
+  safeAppendSessionEvent,
+  truncateSubCallText,
+} from './ui-meta.js'
 
 const DEFAULT_TIMEOUT_MS = 60_000
 const MAX_TIMEOUT_MS = 300_000
@@ -34,12 +46,36 @@ const CODEMODE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   properties: {
+    description: {
+      type: 'string',
+      description: 'Concise 3-8 word summary of what this script does (shown in the UI header).',
+    },
     code: {
       type: 'string',
       description: 'Raw JavaScript source to execute inside QuickJS codemode sandbox.',
     },
   },
   required: ['code'],
+}
+
+const CODEMODE_OUTPUT_SPEC = {
+  schema: {
+    type: 'object',
+    additionalProperties: true,
+    properties: {
+      text: { type: 'string' },
+    },
+    required: ['text'],
+  },
+  render: (_args, value) => [
+    { type: 'text', text: String(value && value.text !== undefined ? value.text : '') },
+  ],
+  presentationMeta: (_args, value) => {
+    const meta = {}
+    if (Array.isArray(value?.diffs) && value.diffs.length > 0) meta.diffs = value.diffs
+    if (value?.stats) meta.stats = value.stats
+    return meta
+  },
 }
 
 function adaptPiToolResultForScript(toolName, result) {
@@ -85,9 +121,14 @@ function adaptPiToolResultForScript(toolName, result) {
   return extractPiResultText(result)
 }
 
-function buildSandboxTools(ctx, runtime, cwd, exec) {
+function createEmptyStats() {
+  return { read: 0, write: 0, edit: 0, editHunks: 0, bash: 0, grep: 0, find: 0, ls: 0 }
+}
+
+function buildSandboxTools(ctx, runtime, cwd, exec, tracker) {
   const toolSet = createPiCoreToolSet(runtime.piAgent, cwd)
   const sandboxTools = []
+  let subCallSeq = 0
 
   for (const name of PI_CORE_TOOL_NAMES) {
     const tool = toolSet[name]
@@ -96,11 +137,93 @@ function buildSandboxTools(ctx, runtime, cwd, exec) {
       description: tool.description,
       inputSchema: sanitizeJsonSchema(tool.parameters),
       async execute(args) {
-        if (MUTATING_TOOLS.has(name) && isReadOnlyMode(ctx, exec)) {
-          throw new Error(`${name} is blocked while sandbox mode is read-only.`)
+        const inputArgs = args && typeof args === 'object' ? args : {}
+        const subCallId = exec?.callId ? `${String(exec.callId)}:pi:${++subCallSeq}` : randomUUID()
+        const rootCallId = exec?.rootCallId ?? exec?.callId
+        const ui = buildSubCallUiPayload(name, inputArgs)
+
+        safeAppendSessionEvent(exec, 'tool/ptc-dispatch-start', {
+          rootCallId,
+          parentCallId: exec?.callId,
+          subCallId,
+          name: ui.name,
+          arguments: ui.arguments,
+        })
+
+        let absPath = ''
+        let before = null
+        if (name === 'edit' || name === 'write' || name === 'read') {
+          absPath = resolveToolPath(cwd, inputArgs.path)
+          if (name === 'edit' || name === 'write') before = captureTextFile(absPath)
         }
-        const res = await tool.execute(randomUUID(), args ?? {}, exec?.signal)
-        return adaptPiToolResultForScript(name, res)
+
+        try {
+          if (MUTATING_TOOLS.has(name) && isReadOnlyMode(ctx, exec)) {
+            throw new Error(`${name} is blocked while sandbox mode is read-only.`)
+          }
+
+          const piArgs = name === 'bash'
+            ? (({ description: _desc, ...rest }) => rest)(inputArgs)
+            : inputArgs
+          const res = await tool.execute(subCallId, piArgs, exec?.signal)
+          const scriptValue = adaptPiToolResultForScript(name, res)
+
+          if (Object.hasOwn(tracker.stats, name)) tracker.stats[name] += 1
+
+          let meta
+          let uiText = ''
+          if (name === 'bash') {
+            const exitCode = extractBashExitCode(res)
+            uiText = formatBashTextWithExit(scriptValue.output, exitCode)
+            meta = { cwd }
+          } else if (name === 'edit' || name === 'write') {
+            const after = captureTextFile(absPath)
+            const diffs = name === 'write'
+              ? buildWriteDiffs(absPath, before, after ?? String(inputArgs.content ?? ''))
+              : buildEditDiffs(absPath, inputArgs, before, after)
+            if (name === 'edit') tracker.stats.editHunks += Math.max(1, diffs.length)
+            for (const d of diffs) tracker.diffs.push(d)
+            meta = {
+              operation: name === 'write' ? (before === null ? 'create' : 'overwrite') : 'edit',
+              path: absPath,
+              diffs,
+            }
+            uiText = typeof scriptValue === 'string' ? scriptValue : ''
+          } else if (name === 'read') {
+            meta = absPath ? { path: absPath } : undefined
+            uiText = typeof scriptValue === 'string' ? scriptValue : '[image]'
+          } else if (name === 'grep') {
+            uiText = typeof scriptValue === 'string' ? scriptValue : ''
+            meta = parseGrepSearchMeta(uiText, cwd) ?? undefined
+          } else {
+            uiText = typeof scriptValue === 'string' ? scriptValue : ''
+          }
+
+          safeAppendSessionEvent(exec, 'tool/ptc-dispatch', {
+            rootCallId,
+            parentCallId: exec?.callId,
+            subCallId,
+            name: ui.name,
+            arguments: ui.arguments,
+            isError: false,
+            content: [{ type: 'text', text: truncateSubCallText(uiText) }],
+            ...(meta !== undefined ? { meta } : {}),
+          })
+
+          return scriptValue
+        } catch (err) {
+          const msg = err?.message ?? String(err)
+          safeAppendSessionEvent(exec, 'tool/ptc-dispatch', {
+            rootCallId,
+            parentCallId: exec?.callId,
+            subCallId,
+            name: ui.name,
+            arguments: ui.arguments,
+            isError: true,
+            content: [{ type: 'text', text: truncateSubCallText(msg) }],
+          })
+          throw err
+        }
       },
     })
   }
@@ -140,7 +263,7 @@ export function registerPiCodemodeTool(ctx, runtime) {
     name: 'codemode',
     description: CODEMODE_DESCRIPTION,
     parameters: CODEMODE_SCHEMA,
-    output: TEXT_OUTPUT_SPEC,
+    output: CODEMODE_OUTPUT_SPEC,
     async execute(args, exec) {
       const rawCode = String(args?.code ?? '')
       if (!rawCode.trim()) {
@@ -177,7 +300,6 @@ export function registerPiCodemodeTool(ctx, runtime) {
       const sessionId = exec?.agent?.session?.id ?? 'default'
       let kv = sessionStores.get(sessionId)
       if (kv) {
-        // Refresh LRU order.
         sessionStores.delete(sessionId)
         sessionStores.set(sessionId, kv)
       } else {
@@ -189,7 +311,8 @@ export function registerPiCodemodeTool(ctx, runtime) {
         }
       }
 
-      const sandboxTools = buildSandboxTools(ctx, runtime, cwd, exec)
+      const tracker = { stats: createEmptyStats(), diffs: [] }
+      const sandboxTools = buildSandboxTools(ctx, runtime, cwd, exec, tracker)
       const sandbox = new runtime.piCodemode.CodemodeSandbox({
         tools: sandboxTools,
         timeoutMs,
@@ -218,6 +341,8 @@ export function registerPiCodemodeTool(ctx, runtime) {
         rawOutput = typeof result.value === 'string' ? result.value : JSON.stringify(result.value, null, 2)
       }
       const boundedOutput = capOutput(rawOutput, maxOutputTokens)
+      const activity = formatSubCallActivity(tracker.stats)
+      const headerSuffix = activity ? ` (${activity})` : ''
 
       if (result?.ok) {
         const sw = result.storeWrites
@@ -230,7 +355,9 @@ export function registerPiCodemodeTool(ctx, runtime) {
           }
         }
         return {
-          text: `Script completed\nWall time ${wallSec} seconds\nOutput:\n${boundedOutput}`,
+          text: `Script completed${headerSuffix}\nWall time ${wallSec} seconds\nOutput:\n${boundedOutput}`,
+          diffs: tracker.diffs,
+          stats: tracker.stats,
         }
       }
 
@@ -238,7 +365,9 @@ export function registerPiCodemodeTool(ctx, runtime) {
         ? `${result.error.name ?? result.error.kind ?? 'Error'}: ${result.error.message ?? String(result.error)}`
         : 'Unknown codemode error'
       return {
-        text: `Script failed\nWall time ${wallSec} seconds\nOutput:\n${boundedOutput}\n\nScript error:\n${errMsg}`,
+        text: `Script failed${headerSuffix}\nWall time ${wallSec} seconds\nOutput:\n${boundedOutput}\n\nScript error:\n${errMsg}`,
+        diffs: tracker.diffs,
+        stats: tracker.stats,
       }
     },
   })

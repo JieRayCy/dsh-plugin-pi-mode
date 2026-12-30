@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-pi-mode",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "license": "MIT",
   "description": "Pi Mode preset for DeepSeek Harness (dsh): integrates Pi's native read/write/edit/bash/grep/find/ls tools and in-process QuickJS WASM codemode with dedicated preset-isolated instructions.",
@@ -26,7 +26,7 @@
     "dsh": ">=0.4.0-alpha.1 <0.5.0"
   },
   "scripts": {
-    "check": "node --check index.js && node --check src/pi-loader.js && node --check src/pi-tools.js && node --check src/codemode-tool.js",
+    "check": "node --check index.js && node --check src/pi-loader.js && node --check src/ui-meta.js && node --check src/pi-tools.js && node --check src/codemode-tool.js",
     "test": "node --test test/*.test.mjs"
   },
   "exports": {

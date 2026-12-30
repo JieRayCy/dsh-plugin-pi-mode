@@ -9,6 +9,7 @@
 ## 核心特性
 
 - **Pi 原生 7 工具（来自 `@earendil-works/pi-coding-agent`）**：顶层直接注册 `read`、`write`、`edit`、`bash`、`grep`、`find`、`ls`，按会话动态解析 `workingDirectory` 与 `sandboxPolicy`（`read-only` 模式下严格拦截写操作与 shell）。
+- **DSH Web UI 原生卡片与实时子调用树**：为 `bash`（`cwd` + 退出码标记 -> 原生终端卡片 `TerminalBlock`）、`edit`/`write`（`path` + `diffs` -> 原生 `DiffBlock`）、`read`（可点击文件路径）、`grep`（`SearchBlock`）输出完整 `presentationMeta`；`codemode` 内部每次 `tools.*` 调用实时写入 `tool/ptc-dispatch-start` / `tool/ptc-dispatch` 子调用事件，自动展开嵌套 `Edit`/`Write`/`Bash`/`Read` 行，在根卡片汇总多文件 Diff，并在结果头明确显示编辑与工具统计（如 `Script completed (3 edits, 1 bash)`）。
 - **进程内 QuickJS WASM `codemode`（来自 `@earendil-works/pi-codemode`）**：128 MB 堆上限、约 0.1s 启动、无常驻 `bwrap`+Node PTC 子进程；脚本内可调用 `tools.read`/`write`/`edit`/`bash`/`grep`/`find`/`ls`，支持 `Promise.allSettled`、`text()`、64 会话 LRU `store()`/`load()`、`// @options:`（`max_output_tokens` / `timeout_ms`）、`AbortSignal` 中断与超长输出落盘截断。
 - **专属且严格隔离的 [AGENTS.pi-mode.md](./AGENTS.pi-mode.md)**：插件自带默认规则，并支持从 `$DSH_HOME/AGENTS.pi-mode.md` 按 `mtime` 热加载覆盖。**仅在 `pi-mode` 预设生效**，绝不会注入到 `standard`、`ptc`、`ptc-fast`、`minimal` 等其他模式。
 
