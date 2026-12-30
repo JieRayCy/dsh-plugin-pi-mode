@@ -66,6 +66,21 @@ Changes are picked up automatically on the next turn (via `mtime` check) without
 
 All benchmarks were executed on a production C++/Qt5 desktop codebase (~830 `.h`/`.cpp` files, ~7 MB source). Repository names, file names, commit hashes, and endpoint details have been anonymized; all measurements are raw, unedited results from controlled runs.
 
+### Overall Scorecard (100-Point Weighted Rating)
+
+Weighted across **Quality & Accuracy (35)** + **Coding Efficiency (30)** + **Review Efficiency & Depth (20)** + **Context Economy (15)**:
+
+- **🏆 `dsh pi-mode` (this plugin) — `94 / 100`** (`Quality 33/35` · `Coding 30/30` · `Review 17/20` · `Context 14/15`)
+  - **Best overall.** 37%–44% faster than `dsh standard` on coding tasks, 100% review precision (8/8 true bugs, 0 false positives), lowest context overhead (smallest Turn-1 and lowest Fresh Input in review), and most exclusive / diff-regression findings.
+- **🥈 `dsh standard` — `84 / 100`** (`Quality 35/35` · `Coding 19/30` · `Review 20/20` · `Context 10/15`)
+  - **Best single-pass deep reviewer.** Fastest on read-heavy code review (556.9s, 4 P1 bugs, 0 false positives), but noticeably slower and heavier in Fresh Input on everyday coding/editing tasks. Highly complementary with `pi-mode` for cross-checking critical releases.
+- **🥉 `pi` CLI (tuned) — `81 / 100`** (`Quality 33/35` · `Coding 24/30` · `Review 16/20` · `Context 8/15`)
+  - **Strong standalone baseline.** Rock-solid coding speed and 0 false positives in review, but carries nearly 2× the Turn-1 prompt size (~17.5k vs ~9.0k) and lacks DSH Web UI / scheduling integration.
+- **`dsh ptc-fast` — `52 / 100`** (`Coding 14/30`, 2.1× slower than `pi-mode` due to forced TypeScript wrapper overhead inflating reasoning ~2.5×; replaced by this plugin).
+- **`dsh ptc` (built-in) — `28 / 100`** (50 KB+ tool schema bloat; timed out at 480s / 44+ steps; not recommended).
+
+> **TL;DR Recommendation:** Use **`dsh pi-mode`** as your daily default for coding, bugfixes, and routine reviews. Before high-risk releases, run **`dsh pi-mode` + `dsh standard`** together — their findings overlapped on only 3 of 15 verified bugs while both stayed at 0% false positives, lifting combined recall from ~53% to **87% (13/15)**.
+
 ### Benchmark 1 — Multi-File Bugfix + Unit Tests (Isolated Git Sandbox)
 
 - **Task:** 3-part cross-module bugfix (UI modal handling, serializer/planner state invariant, JSON persistence with range clamping & legacy fallback) + unit tests + build & test verification.
