@@ -1,0 +1,99 @@
+# dsh-plugin-pi-mode bundle patch
+# Adds the "Pi Mode" preset (id: pi-mode) backed by Pi's read/write/edit/bash/grep/find/ls
+# and QuickJS WASM codemode, without touching built-in `standard`, `ptc`, or `ptc-fast`.
+
+- insert:
+    - id: preset-pi-mode
+      name: "@deepseek-ai/dsh-agent-preset"
+      config:
+        id: pi-mode
+        name: Pi Mode
+        description: Hybrid coding preset using Pi's native read/write/edit/bash/grep/find/ls alongside Pi's QuickJS codemode (no DSH run_code PTC).
+        order: 0
+        plugins:
+          - id: persona
+            name: "@deepseek-ai/dsh-persona"
+            config:
+              prefix: "You are a coding agent powered by the {{model}} model."
+          - id: agent-instructions
+            name: "@deepseek-ai/dsh-agent-instructions"
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: "@deepseek-ai/dsh-time-context"
+          - id: pi-tools
+            name: "dsh-plugin-pi-mode"
+          - id: tool-registry-native
+            name: "@deepseek-ai/dsh-tool-registry-native"
+          - id: skill-filesystem
+            name: "@deepseek-ai/dsh-skill-filesystem"
+          - id: tool-skill
+            name: "@deepseek-ai/dsh-tool-skill"
+            config:
+              excludedSkills: [official-plugins, personalized-pages]
+          - id: command-goal
+            name: "@deepseek-ai/dsh-command-goal"
+          - id: tool-goal
+            name: "@deepseek-ai/dsh-tool-goal"
+          - id: planning
+            name: cordis:group
+            group: true
+            isolate:
+              planMode: true
+            config:
+              - id: plan-mode
+                name: "@deepseek-ai/dsh-plan-mode"
+                config:
+                  section: |
+                    You are in plan mode. Stay in plan mode until the user approves your plan through exit_plan_mode or switches the session mode.
+                    Explore with non-mutating reads and searches only; do not modify files or run mutating commands.
+                    Keep the plan concise and decision-complete (goal, files/changes, edge cases, verification), then call exit_plan_mode as the sole final tool call.
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: "@deepseek-ai/dsh-compaction-basic"
+                config:
+                  thresholdRatio: 0.55
+              - id: command-compact
+                name: "@deepseek-ai/dsh-command-compact"
+              - id: tool-result-pruner
+                name: "@deepseek-ai/dsh-compaction-tool-result-pruner"
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: tool-subagent-control
+            name: "@deepseek-ai/dsh-tool-subagent-control"
+            config:
+              interrupt: false
+          - id: tool-subagent
+            name: "@deepseek-ai/dsh-tool-subagent"
+            config:
+              provider: spawn
+              toolName: subagent
+              modelSelection: true
+              modelDiscovery: true
+          - id: tool-subagent-fork
+            name: "@deepseek-ai/dsh-tool-subagent"
+            config:
+              provider: fork
+              toolName: subagent_fork
+          - id: tool-ask-user
+            name: "@deepseek-ai/dsh-tool-ask-user"
+          - id: tool-web
+            name: "@deepseek-ai/dsh-tool-web"
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: present
+            name: "@deepseek-ai/dsh-tool-present"
+          - id: tool-document
+            name: "@deepseek-ai/dsh-tool-document"
+          - id: tool-plugin-manager
+            name: "@deepseek-ai/dsh-plugin-manager/tools"
+            disabled: !!js "!ctx.get('profileContext')"

@@ -1,0 +1,51 @@
+{
+  "name": "dsh-plugin-pi-mode",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "Pi Mode preset for DeepSeek Harness (dsh): integrates Pi's native read/write/edit/bash/grep/find/ls tools and in-process QuickJS WASM codemode with dedicated preset-isolated instructions.",
+  "homepage": "https://github.com/JieRayCy/dsh-plugin-pi-mode#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/JieRayCy/dsh-plugin-pi-mode.git"
+  },
+  "bugs": {
+    "url": "https://github.com/JieRayCy/dsh-plugin-pi-mode/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "pi",
+    "codemode",
+    "quickjs",
+    "preset"
+  ],
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.4.0-alpha.1 <0.5.0"
+  },
+  "scripts": {
+    "check": "node --check index.js && node --check src/pi-loader.js && node --check src/pi-tools.js && node --check src/codemode-tool.js",
+    "test": "node --test test/*.test.mjs"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "cordis.patch.yml",
+    "AGENTS.pi-mode.md",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
